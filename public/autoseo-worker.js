@@ -1,0 +1,72 @@
+// AutoSEO 16-Shard Cloudflare Edge Worker (Free Tier Optimized + 60s Isolate Cache)
+const SHARD_CACHE = (globalThis.__autoseoShardCache ||= new Map());
+const CACHE_TTL_MS = 60000;
+function normalizePathname(rawPathname) {
+  let path = (rawPathname || "/").split("?")[0].split("#")[0].toLowerCase();
+  if (!path.startsWith("/")) path = "/" + path;
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  return path;
+}
+async function computeShardId(normalizedPath) {
+  const bytes = new TextEncoder().encode(normalizedPath);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const firstByte = new Uint8Array(digest)[0];
+  return ((firstByte >> 4) & 0x0f).toString(16);
+}
+async function verifyHmac(request, secret, rawBody) {
+  const ts = request.headers.get("X-AutoSEO-Timestamp") || "";
+  const sig = request.headers.get("X-AutoSEO-Signature") || "";
+  if (!ts || !sig || Math.abs(Date.now() - Number(ts)) > 300000) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${ts}.${rawBody}`));
+  const expected = Array.from(new Uint8Array(mac)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return sig === expected;
+}
+async function getShardMap(env, siteId, shardId) {
+  const kvKey = `site:${siteId}:shard:${shardId}`;
+  const cached = SHARD_CACHE.get(kvKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.data;
+  const data = (await env.AUTOSEO_KV.get(kvKey, "json")) || {};
+  SHARD_CACHE.set(kvKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+  return data;
+}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const siteId = env.SITE_ID || "default";
+    if (url.pathname.startsWith("/__autoseo/")) {
+      const rawBody = request.method === "PUT" ? await request.text() : "";
+      const valid = await verifyHmac(request, env.AUTOSEO_SECRET || "", rawBody);
+      if (!valid) return new Response(JSON.stringify({ error: "Invalid signature" }), { status: 401 });
+      if (url.pathname === "/__autoseo/health") {
+        return new Response(JSON.stringify({ ok: true, mode: "16-shard-kv", cacheTtlSec: 60 }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.pathname === "/__autoseo/shards" && request.method === "GET") {
+        const shard = url.searchParams.get("shard") || "0";
+        const patches = (await env.AUTOSEO_KV.get(`site:${siteId}:shard:${shard}`, "json")) || {};
+        return new Response(JSON.stringify({ shard, patches }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.pathname === "/__autoseo/shards" && request.method === "PUT") {
+        const body = JSON.parse(rawBody || "{}");
+        const kvKey = `site:${siteId}:shard:${body.shard}`;
+        await env.AUTOSEO_KV.put(kvKey, JSON.stringify(body.patches || {}));
+        SHARD_CACHE.delete(kvKey);
+        return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
+      }
+    }
+    const originRes = await fetch(request);
+    const ct = originRes.headers.get("content-type") || "";
+    if (!ct.includes("text/html")) return originRes;
+    const normPath = normalizePathname(url.pathname);
+    const shardId = await computeShardId(normPath);
+    const shardMap = await getShardMap(env, siteId, shardId);
+    const patch = shardMap[normPath];
+    if (!patch) return originRes;
+    let rewriter = new HTMLRewriter();
+    if (patch.title) { rewriter = rewriter.on("title", { element(el) { el.setInnerContent(patch.title); } }); }
+    if (patch.metaDescription) { rewriter = rewriter.on("meta[name=description]", { element(el) { el.setAttribute("content", patch.metaDescription); } }); }
+    if (patch.canonicalUrl) { rewriter = rewriter.on("link[rel=canonical]", { element(el) { el.setAttribute("href", patch.canonicalUrl); } }); }
+    if (patch.jsonLd) { rewriter = rewriter.on("head", { element(el) { el.append(`<script type="application/ld+json" data-autoseo="1">${JSON.stringify(patch.jsonLd)}</script>`, { html: true }); } }); }
+    return rewriter.transform(originRes);
+  }
+};
