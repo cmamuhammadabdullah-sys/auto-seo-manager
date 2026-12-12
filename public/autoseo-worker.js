@@ -30,6 +30,7 @@ async function getShardMap(env, siteId, shardId) {
   SHARD_CACHE.set(kvKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
   return data;
 }
+function escAttr(v) { return String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;"); }
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -38,9 +39,7 @@ export default {
       const rawBody = request.method === "PUT" ? await request.text() : "";
       const valid = await verifyHmac(request, env.AUTOSEO_SECRET || "", rawBody);
       if (!valid) return new Response(JSON.stringify({ error: "Invalid signature" }), { status: 401 });
-      if (url.pathname === "/__autoseo/health") {
-        return new Response(JSON.stringify({ ok: true, mode: "16-shard-kv", cacheTtlSec: 60 }), { headers: { "Content-Type": "application/json" } });
-      }
+      if (url.pathname === "/__autoseo/health") return new Response(JSON.stringify({ ok: true, mode: "16-shard-kv", cacheTtlSec: 60 }), { headers: { "Content-Type": "application/json" } });
       if (url.pathname === "/__autoseo/shards" && request.method === "GET") {
         const shard = url.searchParams.get("shard") || "0";
         const patches = (await env.AUTOSEO_KV.get(`site:${siteId}:shard:${shard}`, "json")) || {};
@@ -62,11 +61,19 @@ export default {
     const shardMap = await getShardMap(env, siteId, shardId);
     const patch = shardMap[normPath];
     if (!patch) return originRes;
-    let rewriter = new HTMLRewriter();
-    if (patch.title) { rewriter = rewriter.on("title", { element(el) { el.setInnerContent(patch.title); } }); }
-    if (patch.metaDescription) { rewriter = rewriter.on("meta[name=description]", { element(el) { el.setAttribute("content", patch.metaDescription); } }); }
-    if (patch.canonicalUrl) { rewriter = rewriter.on("link[rel=canonical]", { element(el) { el.setAttribute("href", patch.canonicalUrl); } }); }
-    if (patch.jsonLd) { rewriter = rewriter.on("head", { element(el) { el.append(`<script type="application/ld+json" data-autoseo="1">${JSON.stringify(patch.jsonLd)}</script>`, { html: true }); } }); }
+    let foundTitle = false; let foundDesc = false; let foundCanon = false;
+    const rewriter = new HTMLRewriter()
+      .on("title", { element(el) { if (patch.title) { foundTitle = true; el.setInnerContent(patch.title); } } })
+      .on("meta[name=description]", { element(el) { if (patch.metaDescription) { foundDesc = true; el.setAttribute("content", patch.metaDescription); } } })
+      .on("link[rel=canonical]", { element(el) { if (patch.canonicalUrl) { foundCanon = true; el.setAttribute("href", patch.canonicalUrl); } } })
+      .on("head", { element(el) { el.onEndTag((end) => {
+        let extra = "";
+        if (patch.title && !foundTitle) extra += `<title>${escAttr(patch.title)}</title>`;
+        if (patch.metaDescription && !foundDesc) extra += `<meta name="description" content="${escAttr(patch.metaDescription)}">`;
+        if (patch.canonicalUrl && !foundCanon) extra += `<link rel="canonical" href="${escAttr(patch.canonicalUrl)}">`;
+        if (patch.jsonLd) extra += `<script type="application/ld+json" data-autoseo="1">${JSON.stringify(patch.jsonLd)}</script>`;
+        if (extra) end.before(extra, { html: true });
+      }); } });
     return rewriter.transform(originRes);
   }
 };
