@@ -3,7 +3,8 @@ import { createServerClient } from "@supabase/ssr";
 import { getSystemSettings } from "@/lib/system-settings";
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
-  const supabase = createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+  const cleanUrl = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).origin;
+  const supabase = createServerClient(cleanUrl, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
     cookies: {
       getAll() { return request.cookies.getAll(); },
       setAll(cookiesToSet) {
