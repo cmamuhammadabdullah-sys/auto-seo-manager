@@ -6,6 +6,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/ssr";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { verifyProjectAccess } from "@/lib/auth/project-access";
 import { BridgePanel } from "./bridge-panel";
+import { RunPanel } from "./run-panel";
 import { PlatformType } from "@/lib/connectors/types";
 async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> }) {
   await connection();
@@ -16,10 +17,12 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
   const project = await verifyProjectAccess(id, user.id);
   if (!project) notFound();
   const admin = getSupabaseAdmin();
-  const [{ data: conn }, { data: logs }] = await Promise.all([
+  const [{ data: conn }, { data: logs }, { data: latestRun }] = await Promise.all([
     admin.from("site_connections").select("platform, connector_config, is_verified, health_status").eq("project_id", id).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("change_logs").select("id, target_url, change_type, status, new_state, applied_at").eq("project_id", id).order("created_at", { ascending: false }).limit(20),
+    admin.from("seo_runs").select("id, status, current_department, progress_pct").eq("project_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
+  const { data: runSteps } = latestRun ? await admin.from("run_steps").select("id, step_key, department_number, status, status_message").eq("run_id", latestRun.id).order("department_number", { ascending: true }) : { data: [] };
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 pb-14">
       <div className="max-w-3xl mx-auto space-y-5">
@@ -31,6 +34,7 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"><div className="text-xs text-slate-400">SEO Health</div><div className="text-xl font-bold mt-1">{project.seo_health_score ?? "Pending"}</div></div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"><div className="text-xs text-slate-400">Mode</div><div className="text-sm font-bold mt-1 text-emerald-300">{project.automation_mode}</div></div>
         </section>
+        <RunPanel projectId={project.id} initialRun={latestRun} initialSteps={runSteps ?? []} />
         <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-2">
           <div className="text-xs font-semibold text-slate-300">Public Client Report Link</div>
           <Link href={`/report/${project.report_share_token}`} className="block break-all rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs text-emerald-400">/report/{project.report_share_token}</Link>

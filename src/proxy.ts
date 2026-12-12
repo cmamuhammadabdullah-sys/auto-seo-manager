@@ -17,7 +17,7 @@ export async function proxy(request: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser();
   const path = request.nextUrl.pathname;
   const isPublicReport = path.startsWith("/report/");
-  const isPublicApi = path === "/api/health" || path === "/api/auth/bootstrap-owner";
+  const isPublicApi = path === "/api/health" || path === "/api/auth/bootstrap-owner" || path === "/api/inngest" || path.startsWith("/api/public/");
   const isAuthPage = path === "/login" || path === "/signup";
   if (isPublicReport || isPublicApi) return supabaseResponse;
   const settings = await getSystemSettings();
