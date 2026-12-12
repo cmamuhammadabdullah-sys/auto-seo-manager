@@ -1,13 +1,20 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 interface RunRecord { id: string; status: string; current_department: string | null; progress_pct: number; }
 interface StepRecord { id: string; step_key: string; department_number: number; status: string; status_message: string | null; }
 export function RunPanel({ projectId, initialRun, initialSteps }: { projectId: string; initialRun: RunRecord | null; initialSteps: StepRecord[]; }) {
+  const router = useRouter();
   const [run, setRun] = useState<RunRecord | null>(initialRun);
   const [steps, setSteps] = useState<StepRecord[]>(initialSteps);
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const prevStatusRef = useRef<string | undefined>(initialRun?.status);
   const isActive = run && (run.status === "queued" || run.status === "running");
+  useEffect(() => {
+    if (prevStatusRef.current !== "completed" && run?.status === "completed") { router.refresh(); }
+    prevStatusRef.current = run?.status;
+  }, [run?.status, router]);
   useEffect(() => {
     if (!isActive) return;
     const timer = setInterval(async () => {
