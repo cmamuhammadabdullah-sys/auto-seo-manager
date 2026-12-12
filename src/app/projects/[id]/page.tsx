@@ -7,6 +7,7 @@ import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { verifyProjectAccess } from "@/lib/auth/project-access";
 import { BridgePanel } from "./bridge-panel";
 import { RunPanel } from "./run-panel";
+import { CrawlPagesPanel } from "./crawl-pages-panel";
 import { PlatformType } from "@/lib/connectors/types";
 async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> }) {
   await connection();
@@ -17,10 +18,11 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
   const project = await verifyProjectAccess(id, user.id);
   if (!project) notFound();
   const admin = getSupabaseAdmin();
-  const [{ data: conn }, { data: logs }, { data: latestRun }] = await Promise.all([
+  const [{ data: conn }, { data: logs }, { data: latestRun }, { data: crawledPages }] = await Promise.all([
     admin.from("site_connections").select("platform, connector_config, is_verified, health_status").eq("project_id", id).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("change_logs").select("id, target_url, change_type, status, new_state, applied_at").eq("project_id", id).order("created_at", { ascending: false }).limit(20),
     admin.from("seo_runs").select("id, status, current_department, progress_pct").eq("project_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("crawl_pages").select("id, url, title, http_status, word_count, click_depth, inbound_links_count, outbound_links_count, internal_link_rank, page_intent, issues").eq("project_id", id).order("internal_link_rank", { ascending: false }).limit(50),
   ]);
   const { data: runSteps } = latestRun ? await admin.from("run_steps").select("id, step_key, department_number, status, status_message").eq("run_id", latestRun.id).order("department_number", { ascending: true }) : { data: [] };
   return (
@@ -31,10 +33,11 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
           <Link href="/" className="rounded-xl border border-slate-700 px-3 py-1.5 text-xs text-slate-300">All Sites</Link>
         </header>
         <section className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"><div className="text-xs text-slate-400">SEO Health</div><div className="text-xl font-bold mt-1">{project.seo_health_score ?? "Pending"}</div></div>
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"><div className="text-xs text-slate-400">SEO Health</div><div className="text-xl font-bold mt-1">{project.seo_health_score !== null ? `${project.seo_health_score}/100` : "Pending"}</div></div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"><div className="text-xs text-slate-400">Mode</div><div className="text-sm font-bold mt-1 text-emerald-300">{project.automation_mode}</div></div>
         </section>
         <RunPanel projectId={project.id} initialRun={latestRun} initialSteps={runSteps ?? []} />
+        <CrawlPagesPanel pages={crawledPages ?? []} />
         <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-2">
           <div className="text-xs font-semibold text-slate-300">Public Client Report Link</div>
           <Link href={`/report/${project.report_share_token}`} className="block break-all rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs text-emerald-400">/report/{project.report_share_token}</Link>
