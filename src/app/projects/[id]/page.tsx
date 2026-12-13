@@ -10,6 +10,7 @@ import { RunPanel } from "./run-panel";
 import { ApprovalPanel } from "./approval-panel";
 import { CrawlPagesPanel } from "./crawl-pages-panel";
 import { StrategyPanel } from "./strategy-panel";
+import { ShareReportCard } from "./share-report-card";
 import { PlatformType } from "@/lib/connectors/types";
 async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> }) {
   await connection();
@@ -48,10 +49,7 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
         <ApprovalPanel projectId={project.id} initialPending={pendingLogs} contentBriefs={contentBriefs} />
         <StrategyPanel recommendations={recs ?? []} summary={(latestRun?.executive_summary || null) as Record<string, unknown> | null} />
         <CrawlPagesPanel pages={crawledPages ?? []} />
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-2">
-          <div className="text-xs font-semibold text-slate-300">Public Client Report Link</div>
-          <Link href={`/report/${project.report_share_token}`} className="block break-all rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs text-emerald-400">/report/{project.report_share_token}</Link>
-        </section>
+        <ShareReportCard projectId={project.id} initialToken={project.report_share_token} />
         <BridgePanel projectId={project.id} rootUrl={project.root_url} initialPlatform={(conn?.platform || "js_fallback") as PlatformType} initialConfig={(conn?.connector_config || {}) as Record<string, unknown>} initialVerified={Boolean(conn?.is_verified)} initialHealth={String(conn?.health_status || "pending")} initialChanges={allLogs} />
       </div>
     </main>
