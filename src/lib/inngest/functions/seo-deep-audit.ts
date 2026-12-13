@@ -11,7 +11,17 @@ import { fetchSuggestBatch } from "@/lib/seo/suggest-queue";
 import { spyCompetitors } from "@/lib/seo/competitor-spy";
 import { assertRunBudget, markRunCompleted, markRunProgress, markStep } from "@/lib/orchestrator/run-logger";
 export const seoDeepAudit = inngest.createFunction(
-  { id: "seo-deep-audit", triggers: [{ event: "seo/run.requested" }], retries: 2 },
+  {
+    id: "seo-deep-audit",
+    triggers: [{ event: "seo/run.requested" }],
+    retries: 1,
+    onFailure: async ({ event, error }) => {
+      const orig = (event.data as { event?: { data?: { runId?: string } } })?.event?.data;
+      if (orig?.runId) {
+        await getSupabaseAdmin().from("seo_runs").update({ status: "failed", current_department: "Failed", error_message: error.message.slice(0, 300) }).eq("id", orig.runId);
+      }
+    },
+  },
   async ({ event, step }) => {
     const { runId, projectId } = event.data as { runId: string; projectId: string };
     const discovery = await step.run("dept-1-discovery", async () => {

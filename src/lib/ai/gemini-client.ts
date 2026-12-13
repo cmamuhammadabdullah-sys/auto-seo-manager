@@ -1,61 +1,98 @@
+import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 export type AiTier = "fast" | "reasoning" | "executive";
-const TIER_MODELS: Record<AiTier, string[]> = {
-  fast: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-  reasoning: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"],
-  executive: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+const GROQ_MODELS: Record<AiTier, string[]> = {
+  fast: ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+  reasoning: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+  executive: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+};
+const GEMINI_MODELS: Record<AiTier, string[]> = {
+  fast: ["gemini-4-hydrogen", "gemini-3.8-flash"],
+  reasoning: ["gemini-4-neon", "gemini-4-hydrogen"],
+  executive: ["gemini-4-carbon", "gemini-4-hydrogen"],
 };
 function extractJsonString(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fenced ? fenced[1].trim() : trimmed;
 }
+async function logUsage(runId: string | undefined, stepKey: string, modelId: string, inTok: number, outTok: number) {
+  if (!runId) return;
+  const estCost = Number(((inTok * 0.0000002) + (outTok * 0.0000006)).toFixed(6));
+  const admin = getSupabaseAdmin();
+  await admin.from("token_usage_ledger").insert({ run_id: runId, step_key: stepKey, model_id: modelId, input_tokens: inTok, thinking_tokens: 0, output_tokens: outTok, estimated_cost_usd: estCost });
+  await admin.rpc("increment_run_spend", { p_run_id: runId, p_cost: estCost });
+}
 export async function generateStructuredJson<T>(params: { runId?: string; stepKey: string; tier: AiTier; prompt: string; apiKeyOverride?: string }): Promise<{ data: T; modelUsed: string }> {
-  const apiKey = params.apiKeyOverride || process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error("Missing GEMINI_API_KEY");
-  const ai = new GoogleGenAI({ apiKey });
-  const candidates = TIER_MODELS[params.tier];
+  const groqKey = process.env.GROQ_API_KEY;
+  const geminiKey = params.apiKeyOverride || process.env.GEMINI_API_KEY;
   let lastErr: unknown = null;
-  for (const model of candidates) {
-    try {
-      const res = await ai.models.generateContent({
-        model,
-        contents: params.prompt,
-        config: { responseMimeType: "application/json", temperature: 0.25 },
-      });
-      const clean = extractJsonString(res.text || "{}");
-      const parsed = JSON.parse(clean) as T;
-      if (params.runId) {
-        const u = res.usageMetadata;
-        const inTok = u?.promptTokenCount ?? 0;
-        const outTok = u?.candidatesTokenCount ?? 0;
-        const thinkTok = u?.thoughtsTokenCount ?? 0;
-        const estCost = Number(((inTok * 0.0000005) + ((outTok + thinkTok) * 0.000002)).toFixed(6));
-        const admin = getSupabaseAdmin();
-        await admin.from("token_usage_ledger").insert({ run_id: params.runId, step_key: params.stepKey, model_id: model, input_tokens: inTok, thinking_tokens: thinkTok, output_tokens: outTok, estimated_cost_usd: estCost });
-        await admin.rpc("increment_run_spend", { p_run_id: params.runId, p_cost: estCost });
-      }
-      return { data: parsed, modelUsed: model };
-    } catch (err) {
-      lastErr = err;
-      await new Promise((r) => setTimeout(r, 1100));
+  if (groqKey && !params.apiKeyOverride) {
+    for (const model of GROQ_MODELS[params.tier]) {
+      try {
+        const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${groqKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "system", content: "You are an expert technical SEO engine. Always respond with valid JSON only." }, { role: "user", content: params.prompt }],
+            response_format: { type: "json_object" },
+            temperature: 0.25,
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (!res.ok) throw new Error(`Groq ${model} HTTP ${res.status}: ${await res.text()}`);
+        const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        const parsed = JSON.parse(extractJsonString(json.choices?.[0]?.message?.content || "{}")) as T;
+        await logUsage(params.runId, params.stepKey, `groq:${model}`, json.usage?.prompt_tokens ?? 0, json.usage?.completion_tokens ?? 0);
+        return { data: parsed, modelUsed: model };
+      } catch (err) { lastErr = err; await new Promise((r) => setTimeout(r, 600)); }
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error("All Gemini models failed");
+  if (geminiKey) {
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    for (const model of GEMINI_MODELS[params.tier]) {
+      try {
+        const res = await ai.models.generateContent({ model, contents: params.prompt, config: { responseMimeType: "application/json", temperature: 0.25 } });
+        const parsed = JSON.parse(extractJsonString(res.text || "{}")) as T;
+        await logUsage(params.runId, params.stepKey, model, res.usageMetadata?.promptTokenCount ?? 0, res.usageMetadata?.candidatesTokenCount ?? 0);
+        return { data: parsed, modelUsed: model };
+      } catch (err) { lastErr = err; await new Promise((r) => setTimeout(r, 700)); }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("No working AI provider key configured (add GROQ_API_KEY)");
+}
+function deterministicVector768(text: string): string {
+  const vec = new Float64Array(768);
+  const clean = text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const words = clean.split(" ").filter((w) => w.length > 1);
+  const tokens: string[] = [...words];
+  for (let i = 0; i < words.length - 1; i++) tokens.push(`${words[i]}_${words[i + 1]}`);
+  for (const w of words) { for (let j = 0; j <= w.length - 3; j++) tokens.push(w.slice(j, j + 3)); }
+  for (const tok of tokens) {
+    const h = crypto.createHash("sha256").update(tok).digest();
+    const idx = ((h[0] << 8) | h[1]) % 768;
+    const sign = (h[2] & 1) === 0 ? 1 : -1;
+    vec[idx] += sign;
+  }
+  let norm = 0;
+  for (let i = 0; i < 768; i++) norm += vec[i] * vec[i];
+  norm = Math.sqrt(norm) || 1;
+  const out = Array.from(vec, (v) => Number((v / norm).toFixed(5)));
+  return JSON.stringify(out);
 }
 export async function embedText768(text: string, apiKeyOverride?: string): Promise<string | null> {
+  const clean = text.replace(/\s+/g, " ").trim().slice(0, 10000);
+  if (!clean) return null;
   const apiKey = apiKeyOverride || process.env.GEMINI_API_KEY;
-  if (!apiKey || !text.trim()) return null;
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const res = await ai.models.embedContent({
-      model: "gemini-embedding-2",
-      contents: text.replace(/\s+/g, " ").trim().slice(0, 10000),
-      config: { outputDimensionality: 768 },
-    });
-    const values = res.embeddings?.[0]?.values;
-    if (!values || values.length !== 768) return null;
-    return JSON.stringify(values);
-  } catch { return null; }
+  if (apiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const res = await ai.models.embedContent({ model: "gemini-embedding-2", contents: clean, config: { outputDimensionality: 768 } });
+      const values = res.embeddings?.[0]?.values;
+      if (values && values.length === 768) return JSON.stringify(values);
+    } catch {}
+  }
+  return deterministicVector768(clean);
 }
