@@ -72,6 +72,11 @@ export function OwnerPanel({ initialSettings, stats }: { initialSettings: System
           {inviteMsg && <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 px-3 py-2 text-xs text-sky-300">{inviteMsg}</div>}
           <button type="submit" disabled={inviting} className="w-full rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-semibold py-2.5 text-sm transition">{inviting ? "Creating..." : "Create Client Login"}</button>
         </form>
+        <section className="rounded-2xl border border-sky-500/30 bg-slate-900/70 p-5 space-y-2.5">
+          <h2 className="text-base font-bold text-sky-300">Sovereign Cloud Portability & Backup</h2>
+          <p className="text-xs text-slate-400">Download your entire platform brain (encrypted credentials stay safe). Move to any Pakistani VPS anytime using Dockerfile + SOVEREIGN_MIGRATION.md.</p>
+          <a href="/api/owner/export-backup" className="inline-block rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold px-4 py-2 text-xs">Download Full Sovereign Backup (.json)</a>
+        </section>
       </div>
     </main>
   );
