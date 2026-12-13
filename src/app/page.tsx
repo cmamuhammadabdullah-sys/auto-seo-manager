@@ -33,6 +33,7 @@ async function DashboardContent() {
           <div><h1 className="text-xl font-bold">{settings.agency_brand_name}</h1><p className="text-xs text-slate-400">{user.email}</p></div>
           <div className="flex flex-wrap items-center gap-2">
             <Link href="/connect" className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 text-xs font-semibold">+ Connect Site</Link>
+            {isOwner && <Link href="/brief" className="rounded-xl bg-violet-500/15 border border-violet-500/40 px-3 py-1.5 text-xs font-medium text-violet-300">CEO Brief & CFO</Link>}
             {isOwner && <Link href="/owner" className="rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-300">Owner Panel</Link>}
             <SignOutButton />
           </div>
