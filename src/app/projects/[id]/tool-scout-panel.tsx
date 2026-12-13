@@ -13,11 +13,12 @@ export function ToolScoutPanel({ projectId, initialIdeas }: { projectId: string;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  async function safeJson(res: Response) { const txt = await res.text(); try { return txt ? JSON.parse(txt) : {}; } catch { return { error: `Server returned HTTP ${res.status}` }; } }
   async function scoutNow() {
     setScouting(true); setMsg(null);
     try {
       const res = await fetch(`/api/projects/${projectId}/tool-ideas`, { method: "POST" });
-      const j = await res.json();
+      const j = await safeJson(res);
       if (!res.ok) throw new Error(j.error || "Scout failed");
       setIdeas([j.idea, ...ideas]);
       setMsg(`New high-RPM tool blueprint scouted (${j.modelUsed})!`);
@@ -27,7 +28,7 @@ export function ToolScoutPanel({ projectId, initialIdeas }: { projectId: string;
     setBusyId(ideaId); setMsg(null);
     try {
       const res = await fetch(`/api/projects/${projectId}/tool-ideas/${ideaId}/build-html`, { method: "POST" });
-      const j = await res.json();
+      const j = await safeJson(res);
       if (!res.ok) throw new Error(j.error || "Build failed");
       setIdeas(ideas.map((i) => (i.id === ideaId ? { ...i, math_formula_spec: { ...i.math_formula_spec, builtHtml: j.builtHtml } } : i)));
       setMsg("Interactive HTML+JS tool built cleanly!");
