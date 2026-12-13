@@ -9,6 +9,8 @@ import { analyzeInternalLinkGraph } from "@/lib/seo/link-graph";
 import { embedText768, generateStructuredJson } from "@/lib/ai/gemini-client";
 import { fetchSuggestBatch } from "@/lib/seo/suggest-queue";
 import { spyCompetitors } from "@/lib/seo/competitor-spy";
+import { encryptSecrets } from "@/lib/security/encryption";
+import { createConnector, ConnectionRow } from "@/lib/connectors/registry";
 import { assertRunBudget, markRunCompleted, markRunProgress, markStep } from "@/lib/orchestrator/run-logger";
 export const seoDeepAudit = inngest.createFunction(
   {
@@ -30,7 +32,7 @@ export const seoDeepAudit = inngest.createFunction(
       await markRunProgress(runId, "Dept 1: Discovering Sitemap, Robots & CWV", 8);
       await markStep(runId, 1, "dept1_technical", "running", "Auditing robots.txt, AI bots & sitemap...");
       const admin = getSupabaseAdmin();
-      const { data: project } = await admin.from("projects").select("brand_name, root_url, niche, target_locations, competitors, brand_context, max_crawl_pages").eq("id", projectId).single();
+      const { data: project } = await admin.from("projects").select("id, brand_name, root_url, niche, target_locations, primary_languages, competitors, brand_context, automation_mode, max_crawl_pages").eq("id", projectId).single();
       if (!project) throw new Error("Project missing");
       const settings = await getSystemSettings();
       const limit = settings.enforce_tier_limits ? Math.min(project.max_crawl_pages || 45, 45) : Math.min(project.max_crawl_pages || 60, 60);
@@ -96,7 +98,7 @@ export const seoDeepAudit = inngest.createFunction(
     const dept2 = await step.run("dept-2-intelligence", async () => {
       const t0 = Date.now();
       await assertRunBudget(runId);
-      await markRunProgress(runId, "Dept 2: Market, Suggest & Competitor Spy", 45);
+      await markRunProgress(runId, "Dept 2: Market, Suggest & Competitor Spy", 35);
       await markStep(runId, 2, "dept2_intelligence", "running", "Mining Google Suggest & competitor structures...");
       const niche = discovery.project.niche;
       const [suggestMap, compSnaps] = await Promise.all([
@@ -107,26 +109,92 @@ export const seoDeepAudit = inngest.createFunction(
       const aiOut = await generateStructuredJson<{ keywordOpportunities: Array<{ keyword: string; intent: string; priority: string }>; competitorGapSummary: string }>({ runId, stepKey: "dept2_intelligence", tier: "fast", prompt });
       const kwCount = aiOut.data.keywordOpportunities?.length ?? 0;
       await markStep(runId, 2, "dept2_intelligence", "completed", `Found ${kwCount} keyword opportunities (${aiOut.modelUsed})`, { suggestMap, compSnaps, ai: aiOut.data }, Date.now() - t0);
+      return { ...aiOut.data, compSnaps };
+    });
+    const dept3 = await step.run("dept-3-onpage-linking", async () => {
+      const t0 = Date.now();
+      await assertRunBudget(runId);
+      await markRunProgress(runId, "Dept 3: On-Page, Link Graph & Schema Architect", 58);
+      await markStep(runId, 3, "dept3_onpage_linking", "running", "Generating meta upgrades & @graph JSON-LD...");
+      const priorityPages = crawlState.pagesSummary.slice(0, 8);
+      const prompt = `You are Dept 3 On-Page & Schema Architect. Brand: ${discovery.project.brand_name} (${discovery.origin}). Niche: ${discovery.project.niche}. Pages: ${JSON.stringify(priorityPages.map((p) => ({ url: p.url, title: p.title, metaDescription: p.metaDescription, h1: p.h1, intent: p.intent, issues: p.issues })))}. Reverse-silo link opportunities: ${JSON.stringify(crawlState.graph.reverseSiloOpportunities)}. Return strict JSON: {"metaPatches":[{"targetUrl":"...","proposedTitle":"50-60 chars","proposedMetaDescription":"140-155 chars","proposedH1":"...","rationale":"..."}],"graphSchema":{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"${discovery.origin}/#org","name":"${discovery.project.brand_name}","url":"${discovery.origin}"},{"@type":"WebSite","@id":"${discovery.origin}/#website","url":"${discovery.origin}","publisher":{"@id":"${discovery.origin}/#org"}}]},"contextualLinks":[{"fromUrl":"...","toUrl":"...","anchorText":"natural anchor"}]}`;
+      const aiOut = await generateStructuredJson<{ metaPatches: Array<{ targetUrl: string; proposedTitle: string; proposedMetaDescription: string; proposedH1?: string; rationale: string }>; graphSchema: Record<string, unknown>; contextualLinks: Array<{ fromUrl: string; toUrl: string; anchorText: string }> }>({ runId, stepKey: "dept3_onpage_linking", tier: "reasoning", prompt });
+      const patchCount = aiOut.data.metaPatches?.length ?? 0;
+      await markStep(runId, 3, "dept3_onpage_linking", "completed", `${patchCount} meta/H1 patches + @graph JSON-LD ready`, aiOut.data as unknown as Record<string, unknown>, Date.now() - t0);
       return aiOut.data;
     });
-    await step.run("dept-3-onpage-linking", async () => {
+    const dept4 = await step.run("dept-4-content-geo", async () => {
       const t0 = Date.now();
-      await markRunProgress(runId, "Dept 3: On-Page, Link Graph & Schema", 68);
-      const metaIssues = crawlState.pagesSummary.filter((p) => p.issues.includes("missing_meta_description") || p.issues.includes("missing_title")).length;
-      await markStep(runId, 3, "dept3_onpage_linking", "completed", `Orphans: ${crawlState.graph.orphanCount} • Reverse-Silo paths: ${crawlState.graph.reverseSiloOpportunities.length} • Meta fixes: ${metaIssues}`, crawlState.graph, Date.now() - t0);
-    });
-    await step.run("dept-4-content-geo", async () => {
-      const t0 = Date.now();
-      await markRunProgress(runId, "Dept 4: E-E-A-T & GEO Strategist", 85);
-      await markStep(runId, 4, "dept4_content_geo", "completed", `Gap insight: ${dept2.competitorGapSummary?.slice(0, 75) || "GEO ready"}`, { cwvs: discovery.cwv }, Date.now() - t0);
+      await assertRunBudget(runId);
+      await markRunProgress(runId, "Dept 4: E-E-A-T, GEO & Off-Page Strategist", 78);
+      await markStep(runId, 4, "dept4_content_geo", "running", "Running Cannibalization Shield & E-E-A-T briefs...");
+      const admin = getSupabaseAdmin();
+      const topKws = (dept2.keywordOpportunities ?? []).slice(0, 4);
+      const shieldResults: Array<{ keyword: string; action: "create_new" | "expand_existing"; matchedUrl?: string; similarity?: number }> = [];
+      for (const k of topKws) {
+        const vec = await embedText768(k.keyword);
+        let matchedUrl: string | undefined;
+        let maxSim = 0;
+        if (vec) {
+          const { data: matches } = await admin.rpc("match_crawl_pages", { p_project_id: projectId, p_query_embedding: vec, p_match_threshold: 0.75, p_match_count: 1 });
+          if (Array.isArray(matches) && matches.length > 0) { matchedUrl = matches[0].url; maxSim = matches[0].similarity; }
+        }
+        shieldResults.push({ keyword: k.keyword, action: matchedUrl ? "expand_existing" : "create_new", matchedUrl, similarity: maxSim });
+      }
+      const brandStory = String((discovery.project.brand_context as Record<string, unknown>)?.story || "");
+      const prompt = `You are Dept 4 E-E-A-T Content, GEO & Off-Page Strategist. Brand: ${discovery.project.brand_name} (${discovery.origin}). Niche: ${discovery.project.niche}. Brand Proof: ${brandStory}. Locations: ${JSON.stringify(discovery.project.target_locations)}. Cannibalization check results: ${JSON.stringify(shieldResults)}. Competitor gap: ${dept2.competitorGapSummary}. Return strict JSON: {"contentBriefs":[{"targetKeyword":"...","action":"create_new|expand_existing","targetUrlOrSlug":"...","title":"...","geoAnswerBlock":"45-word direct answer","h2Outline":["...","...","..."]}],"offPageCitations":["directory or PR platform 1","directory or PR platform 2","directory or PR platform 3"],"llmsTxtSnippet":"# ${discovery.project.brand_name}\\n> Concise description"}`;
+      const aiOut = await generateStructuredJson<{ contentBriefs: Array<{ targetKeyword: string; action: string; targetUrlOrSlug: string; title: string; geoAnswerBlock: string; h2Outline: string[] }>; offPageCitations: string[]; llmsTxtSnippet: string }>({ runId, stepKey: "dept4_content_geo", tier: "reasoning", prompt });
+      await markStep(runId, 4, "dept4_content_geo", "completed", `${aiOut.data.contentBriefs?.length ?? 0} E-E-A-T briefs + ${aiOut.data.offPageCitations?.length ?? 0} Off-Page targets`, { shieldResults, ...aiOut.data } as Record<string, unknown>, Date.now() - t0);
+      return { shieldResults, ...aiOut.data };
     });
     await step.run("dept-5-executive-qa", async () => {
       const t0 = Date.now();
-      await markRunProgress(runId, "Dept 5: Executive SEO Director QA", 95);
+      await assertRunBudget(runId);
+      await markRunProgress(runId, "Dept 5: Executive SEO Director QA & Dispatch", 94);
+      await markStep(runId, 5, "dept5_executive_qa", "running", "Scoring Impact vs Effort & dispatching Safe Auto-Pilot...");
+      const admin = getSupabaseAdmin();
+      let { data: conn } = await admin.from("site_connections").select("*").eq("project_id", projectId).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+      if (!conn) {
+        const { data: createdConn } = await admin.from("site_connections").insert({ project_id: projectId, platform: "js_fallback", connector_config: { rootUrl: discovery.origin }, encrypted_secrets: encryptSecrets({}), is_verified: false, health_status: "auto_created" }).select("*").single();
+        conn = createdConn;
+      }
+      const cutoffIso = new Date(Date.now() - 21 * 86400000).toISOString();
+      const { data: recentApplied } = await admin.from("change_logs").select("target_url").eq("project_id", projectId).eq("status", "applied").gte("applied_at", cutoffIso);
+      const recentUrls = new Set((recentApplied ?? []).map((r) => r.target_url));
+      const connector = conn ? createConnector(conn as unknown as ConnectionRow) : null;
+      let autoApplied = 0; let queuedApproval = 0;
+      for (const patch of (dept3.metaPatches ?? []).slice(0, 6)) {
+        const { data: rec } = await admin.from("seo_recommendations").insert({
+          run_id: runId, project_id: projectId, target_url: patch.targetUrl, change_type: "meta_tags", risk_level: "low_technical", impact_score: 8, effort_score: 2, qa_verdict: "approved", rationale: patch.rationale, proposed_payload: patch,
+        }).select("id").single();
+        if (!conn) continue;
+        const canAuto = discovery.project.automation_mode === "safe_autopilot" && connector && !recentUrls.has(patch.targetUrl) && autoApplied < 2;
+        if (canAuto && connector) {
+          const res = await connector.applyMutation({ type: "meta_tags", targetUrl: patch.targetUrl, title: patch.proposedTitle, metaDescription: patch.proposedMetaDescription }).catch(() => null);
+          if (res?.success) {
+            await admin.from("change_logs").insert({ project_id: projectId, recommendation_id: rec?.id ?? null, connection_id: conn.id, target_url: patch.targetUrl, change_type: "meta_tags", status: "applied", previous_state: res.previousState, new_state: res.newState, external_reference: res.externalReference, applied_by: "system:safe_autopilot", applied_at: new Date().toISOString() });
+            autoApplied++; continue;
+          }
+        }
+        await admin.from("change_logs").insert({ project_id: projectId, recommendation_id: rec?.id ?? null, connection_id: conn.id, target_url: patch.targetUrl, change_type: "meta_tags", status: "pending_approval", previous_state: { targetUrl: patch.targetUrl }, new_state: patch, applied_by: "system:copilot_queue" });
+        queuedApproval++;
+      }
+      if (dept3.graphSchema && conn) {
+        const { data: rec } = await admin.from("seo_recommendations").insert({
+          run_id: runId, project_id: projectId, target_url: `${discovery.origin}/`, change_type: "json_ld", risk_level: "low_technical", impact_score: 9, effort_score: 2, qa_verdict: "approved", rationale: "Unified @graph JSON-LD boosts Google & AI Search entity understanding.", proposed_payload: dept3.graphSchema,
+        }).select("id").single();
+        await admin.from("change_logs").insert({ project_id: projectId, recommendation_id: rec?.id ?? null, connection_id: conn.id, target_url: `${discovery.origin}/`, change_type: "json_ld", status: "pending_approval", previous_state: { targetUrl: `${discovery.origin}/` }, new_state: dept3.graphSchema, applied_by: "system:copilot_queue" });
+        queuedApproval++;
+      }
+      for (const brief of (dept4.contentBriefs ?? []).slice(0, 3)) {
+        await admin.from("seo_recommendations").insert({
+          run_id: runId, project_id: projectId, target_url: brief.targetUrlOrSlug, change_type: brief.action === "expand_existing" ? "page_rewrite" : "new_article", risk_level: "high_structural", impact_score: 9, effort_score: 6, qa_verdict: "approved_for_copilot", rationale: `Target KW: ${brief.targetKeyword} • GEO Answer Ready`, proposed_payload: brief,
+        });
+      }
       const penalty = Math.min(50, crawlState.totalIssues * 4 + (discovery.robots.blockedAiSearchBots.length * 10) + (crawlState.graph.anchorCollisions.length * 3));
       const score = Math.max(20, 100 - penalty);
-      const summary = { score, crawledPages: crawlState.pageCount, totalIssues: crawlState.totalIssues, keywordOpportunities: dept2.keywordOpportunities, graph: crawlState.graph, cwv: discovery.cwv };
-      await markStep(runId, 5, "dept5_executive_qa", "completed", `Verified Health Score: ${score}/100 • ${dept2.keywordOpportunities?.length ?? 0} KWs`, summary, Date.now() - t0);
+      const summary = { score, crawledPages: crawlState.pageCount, totalIssues: crawlState.totalIssues, keywordOpportunities: dept2.keywordOpportunities, offPageCitations: dept4.offPageCitations, llmsTxtSnippet: dept4.llmsTxtSnippet, contextualLinks: dept3.contextualLinks, autoApplied, queuedApproval };
+      await markStep(runId, 5, "dept5_executive_qa", "completed", `QA Done: ${score}/100 • Auto-applied ${autoApplied} • Queued ${queuedApproval}`, summary, Date.now() - t0);
       await markRunCompleted(runId, projectId, score, summary);
     });
     return { ok: true, runId };

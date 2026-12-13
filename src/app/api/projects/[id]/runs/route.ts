@@ -33,6 +33,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   const project = await verifyProjectAccess(id, user.id);
   if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
   const admin = getSupabaseAdmin();
+  await admin.from("seo_runs").update({ status: "cancelled", current_department: "Superseded by new run" }).eq("project_id", id).in("status", ["queued", "running"]);
   const { data: run, error } = await admin.from("seo_runs").insert({ project_id: id, trigger_type: "manual", status: "queued", current_department: "Queued in Inngest...", progress_pct: 0 }).select("*").single();
   if (error || !run) return NextResponse.json({ error: error?.message ?? "Run create failed" }, { status: 500 });
   await admin.from("run_steps").insert(INITIAL_STEPS.map((s) => ({ run_id: run.id, step_key: s.step_key, department_number: s.department_number, status: "pending", status_message: s.status_message })));
