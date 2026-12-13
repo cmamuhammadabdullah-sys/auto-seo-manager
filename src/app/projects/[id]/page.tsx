@@ -8,6 +8,7 @@ import { verifyProjectAccess } from "@/lib/auth/project-access";
 import { BridgePanel } from "./bridge-panel";
 import { RunPanel } from "./run-panel";
 import { ApprovalPanel } from "./approval-panel";
+import { ToolScoutPanel } from "./tool-scout-panel";
 import { CrawlPagesPanel } from "./crawl-pages-panel";
 import { StrategyPanel } from "./strategy-panel";
 import { ShareReportCard } from "./share-report-card";
@@ -21,11 +22,12 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
   const project = await verifyProjectAccess(id, user.id);
   if (!project) notFound();
   const admin = getSupabaseAdmin();
-  const [{ data: conn }, { data: logs }, { data: latestRun }, { data: crawledPages }] = await Promise.all([
+  const [{ data: conn }, { data: logs }, { data: latestRun }, { data: crawledPages }, { data: toolIdeas }] = await Promise.all([
     admin.from("site_connections").select("platform, connector_config, is_verified, health_status").eq("project_id", id).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("change_logs").select("id, target_url, change_type, status, previous_state, new_state, applied_at").eq("project_id", id).order("created_at", { ascending: false }).limit(30),
     admin.from("seo_runs").select("id, status, current_department, progress_pct, executive_summary").eq("project_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("crawl_pages").select("id, url, title, http_status, word_count, click_depth, inbound_links_count, outbound_links_count, internal_link_rank, page_intent, issues").eq("project_id", id).order("internal_link_rank", { ascending: false }).limit(50),
+    admin.from("daily_tool_ideas").select("*").eq("project_id", id).order("created_at", { ascending: false }).limit(10),
   ]);
   const [{ data: runSteps }, { data: recs }] = await Promise.all([
     latestRun ? admin.from("run_steps").select("id, step_key, department_number, status, status_message").eq("run_id", latestRun.id).order("department_number", { ascending: true }) : Promise.resolve({ data: [] }),
@@ -47,6 +49,7 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
         </section>
         <RunPanel projectId={project.id} initialRun={latestRun} initialSteps={runSteps ?? []} />
         <ApprovalPanel projectId={project.id} initialPending={pendingLogs} contentBriefs={contentBriefs} />
+        <ToolScoutPanel projectId={project.id} initialIdeas={toolIdeas ?? []} />
         <StrategyPanel recommendations={recs ?? []} summary={(latestRun?.executive_summary || null) as Record<string, unknown> | null} />
         <CrawlPagesPanel pages={crawledPages ?? []} />
         <ShareReportCard projectId={project.id} initialToken={project.report_share_token} />
