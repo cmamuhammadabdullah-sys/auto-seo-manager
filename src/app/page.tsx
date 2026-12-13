@@ -6,6 +6,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/ssr";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { getSystemSettings } from "@/lib/system-settings";
 import { SignOutButton } from "@/components/sign-out-button";
+import { PwaRegister } from "@/components/pwa-register";
 async function DashboardContent() {
   await connection();
   const supabase = await createSupabaseServerClient();
@@ -28,6 +29,7 @@ async function DashboardContent() {
   }
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 pb-14">
+      <PwaRegister />
       <div className="max-w-3xl mx-auto space-y-5">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div><h1 className="text-xl font-bold">{settings.agency_brand_name}</h1><p className="text-xs text-slate-400">{user.email}</p></div>
