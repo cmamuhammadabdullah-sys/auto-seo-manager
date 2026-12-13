@@ -9,13 +9,15 @@ import { BridgePanel } from "./bridge-panel";
 import { RunPanel } from "./run-panel";
 import { ApprovalPanel } from "./approval-panel";
 import { ToolScoutPanel } from "./tool-scout-panel";
+import { GscPanel } from "./gsc-panel";
 import { CrawlPagesPanel } from "./crawl-pages-panel";
 import { StrategyPanel } from "./strategy-panel";
 import { ShareReportCard } from "./share-report-card";
 import { PlatformType } from "@/lib/connectors/types";
-async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> }) {
+import type { GscSummary } from "@/lib/seo/gsc-client";
+async function ProjectWorkspace({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ gsc_error?: string }> }) {
   await connection();
-  const { id } = await params;
+  const [{ id }, sp] = await Promise.all([params, searchParams]);
   const sb = await createSupabaseServerClient();
   const { data: { user } } = await sb.auth.getUser();
   if (!user) redirect("/login");
@@ -36,6 +38,9 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
   const allLogs = logs ?? [];
   const pendingLogs = allLogs.filter((l) => l.status === "pending_approval");
   const contentBriefs = (recs ?? []).filter((r) => r.change_type === "new_article" || r.change_type === "page_rewrite");
+  const gscSummary = ((project.brand_context as Record<string, unknown>)?.gscSummary as GscSummary | undefined) || null;
+  const gscConfigured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  const errorHint = sp.gsc_error === "missing_oauth_env" ? "Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Vercel Environment Variables first." : sp.gsc_error || null;
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 pb-14">
       <div className="max-w-3xl mx-auto space-y-5">
@@ -48,6 +53,7 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5"><div className="text-xs text-slate-400">Mode</div><div className="text-sm font-bold mt-1 text-emerald-300">{project.automation_mode}</div></div>
         </section>
         <RunPanel projectId={project.id} initialRun={latestRun} initialSteps={runSteps ?? []} />
+        <GscPanel projectId={project.id} initialGsc={gscSummary} gscConfigured={gscConfigured} errorHint={errorHint} />
         <ApprovalPanel projectId={project.id} initialPending={pendingLogs} contentBriefs={contentBriefs} />
         <ToolScoutPanel projectId={project.id} initialIdeas={toolIdeas ?? []} />
         <StrategyPanel recommendations={recs ?? []} summary={(latestRun?.executive_summary || null) as Record<string, unknown> | null} />
@@ -58,4 +64,4 @@ async function ProjectWorkspace({ params }: { params: Promise<{ id: string }> })
     </main>
   );
 }
-export default function ProjectPage({ params }: { params: Promise<{ id: string }> }) { return <Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-400 p-6">Loading site workspace...</div>}><ProjectWorkspace params={params} /></Suspense>; }
+export default function ProjectPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ gsc_error?: string }> }) { return <Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-400 p-6">Loading site workspace...</div>}><ProjectWorkspace params={params} searchParams={searchParams} /></Suspense>; }
