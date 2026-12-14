@@ -5,9 +5,7 @@ export class WordPressConnector implements SiteConnector {
   readonly platform = "wordpress" as const;
   readonly supportsRawHtmlRewrite = true;
   constructor(private readonly cfg: WpConfig) {}
-  private authHeader() {
-    return `Basic ${Buffer.from(`${this.cfg.username}:${this.cfg.appPassword}`).toString("base64")}`;
-  }
+  private authHeader() { return `Basic ${Buffer.from(`${this.cfg.username}:${this.cfg.appPassword}`).toString("base64")}`; }
   async healthCheck() {
     try {
       const base = await assertSafePublicUrl(this.cfg.siteUrl);
@@ -26,9 +24,7 @@ export class WordPressConnector implements SiteConnector {
       const res = await fetch(`${base.origin}/wp-json/wp/v2/${type}${qs}`, { headers: { Authorization: this.authHeader() } });
       if (!res.ok) continue;
       const items = (await res.json()) as Array<{ id: number; title?: { raw?: string; rendered?: string }; excerpt?: { raw?: string; rendered?: string } }>;
-      if (items.length > 0) {
-        return { id: items[0].id, type, title: items[0].title?.raw ?? items[0].title?.rendered ?? "", excerpt: items[0].excerpt?.raw ?? items[0].excerpt?.rendered ?? "" };
-      }
+      if (items.length > 0) return { id: items[0].id, type, title: items[0].title?.raw ?? items[0].title?.rendered ?? "", excerpt: items[0].excerpt?.raw ?? items[0].excerpt?.rendered ?? "" };
     }
     throw new Error(`No matching WP post/page found for ${norm}`);
   }
@@ -40,10 +36,13 @@ export class WordPressConnector implements SiteConnector {
     const previousState = await this.fetchCurrentState(mutation.targetUrl);
     const base = await assertSafePublicUrl(this.cfg.siteUrl);
     const payload: Record<string, string> = {};
-    if (mutation.type === "meta_tags") {
-      if (mutation.title) payload.title = mutation.title;
-      if (mutation.metaDescription) payload.excerpt = mutation.metaDescription;
-    }
+    if (mutation.type === "meta_tags") { if (mutation.title) payload.title = mutation.title; if (mutation.metaDescription) payload.excerpt = mutation.metaDescription; }
+    const bridgeRes = await fetch(`${base.origin}/wp-json/autoseo/v1/meta`, {
+      method: "POST",
+      headers: { Authorization: this.authHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify({ postId: previousState.wpPostId, mutation }),
+    }).catch(() => null);
+    if (bridgeRes && bridgeRes.ok) return { success: true, previousState, newState: mutation as unknown as Record<string, unknown>, externalReference: `wp-head:${previousState.wpPostId}` };
     const res = await fetch(`${base.origin}/wp-json/wp/v2/${previousState.wpPostType}/${previousState.wpPostId}`, {
       method: "POST",
       headers: { Authorization: this.authHeader(), "Content-Type": "application/json" },
@@ -51,6 +50,17 @@ export class WordPressConnector implements SiteConnector {
     });
     if (!res.ok) return { success: false, previousState, newState: payload, error: `WP update HTTP ${res.status}` };
     return { success: true, previousState, newState: payload, externalReference: `wp:${previousState.wpPostType}:${previousState.wpPostId}` };
+  }
+  async publishPost(params: { title: string; slug: string; htmlContent: string; status: "draft" | "publish"; type: "posts" | "pages" }) {
+    const base = await assertSafePublicUrl(this.cfg.siteUrl);
+    const res = await fetch(`${base.origin}/wp-json/wp/v2/${params.type}`, {
+      method: "POST",
+      headers: { Authorization: this.authHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify({ title: params.title, slug: params.slug, content: params.htmlContent, status: params.status }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.message || `WP publish HTTP ${res.status}`);
+    return { wpId: json.id as number, link: String(json.link || "") };
   }
   async rollbackMutation(previousState: LivePageSnapshot): Promise<{ success: boolean; error?: string }> {
     try {

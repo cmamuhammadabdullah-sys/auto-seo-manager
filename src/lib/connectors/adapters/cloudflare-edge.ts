@@ -14,30 +14,29 @@ export class CloudflareEdgeConnector implements SiteConnector {
     const target = `${base.origin}${pathAndQuery}`;
     const timestamp = String(Date.now());
     const rawBody = bodyObj ? JSON.stringify(bodyObj) : "";
-    const signature = this.sign(timestamp, rawBody);
-    return fetch(target, {
-      method,
-      headers: { "Content-Type": "application/json", "X-AutoSEO-Timestamp": timestamp, "X-AutoSEO-Signature": signature },
-      body: method === "PUT" ? rawBody : undefined,
-    });
+    return fetch(target, { method, headers: { "Content-Type": "application/json", "X-AutoSEO-Timestamp": timestamp, "X-AutoSEO-Signature": this.sign(timestamp, rawBody) }, body: method === "PUT" ? rawBody : undefined });
+  }
+  async syncAdSenseConfig(adsTxt: string, adsenseClientId: string) {
+    const res = await this.signedFetch("/__autoseo/config", "PUT", { adsTxt, adsenseClientId });
+    return res.ok;
   }
   async healthCheck() {
     try {
       const res = await this.signedFetch("/__autoseo/health", "GET");
-      if (!res.ok) return { healthy: false, message: `Worker returned HTTP ${res.status}` };
+      if (!res.ok) return { healthy: false, message: `Worker HTTP ${res.status}` };
       const json = (await res.json()) as { ok?: boolean; mode?: string };
-      return { healthy: Boolean(json.ok), message: json.ok ? `Connected (${json.mode || "16-shard-kv"})` : "Worker unhealthy" };
+      return { healthy: Boolean(json.ok), message: json.ok ? `Connected (${json.mode || "16-shard-kv"})` : "Unhealthy" };
     } catch (e) { return { healthy: false, message: e instanceof Error ? e.message : "Health check failed" }; }
   }
   private async readShard(shardId: string): Promise<Record<string, PagePatch>> {
     const res = await this.signedFetch(`/__autoseo/shards?shard=${shardId}`, "GET");
-    if (!res.ok) throw new Error(`Failed reading shard ${shardId} (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(`Read shard ${shardId} HTTP ${res.status}`);
     const json = (await res.json()) as { patches?: Record<string, PagePatch> };
     return json.patches ?? {};
   }
   private async writeShard(shardId: string, patches: Record<string, PagePatch>): Promise<void> {
     const res = await this.signedFetch("/__autoseo/shards", "PUT", { shard: shardId, patches });
-    if (!res.ok) throw new Error(`Failed writing shard ${shardId} (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(`Write shard ${shardId} HTTP ${res.status}`);
   }
   async fetchCurrentState(targetUrl: string): Promise<LivePageSnapshot> {
     const normalizedPath = normalizePathname(targetUrl);

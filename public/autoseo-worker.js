@@ -1,4 +1,4 @@
-// AutoSEO 16-Shard Cloudflare Edge Worker (Free Tier Optimized + 60s Isolate Cache)
+// AutoSEO 16-Shard Cloudflare Edge Worker (Free Tier + 60s Cache + AdSense /ads.txt)
 const SHARD_CACHE = (globalThis.__autoseoShardCache ||= new Map());
 const CACHE_TTL_MS = 60000;
 function normalizePathname(rawPathname) {
@@ -22,8 +22,7 @@ async function verifyHmac(request, secret, rawBody) {
   const expected = Array.from(new Uint8Array(mac)).map((b) => b.toString(16).padStart(2, "0")).join("");
   return sig === expected;
 }
-async function getShardMap(env, siteId, shardId) {
-  const kvKey = `site:${siteId}:shard:${shardId}`;
+async function getCachedJson(env, kvKey) {
   const cached = SHARD_CACHE.get(kvKey);
   if (cached && cached.expiresAt > Date.now()) return cached.data;
   const data = (await env.AUTOSEO_KV.get(kvKey, "json")) || {};
@@ -39,7 +38,7 @@ export default {
       const rawBody = request.method === "PUT" ? await request.text() : "";
       const valid = await verifyHmac(request, env.AUTOSEO_SECRET || "", rawBody);
       if (!valid) return new Response(JSON.stringify({ error: "Invalid signature" }), { status: 401 });
-      if (url.pathname === "/__autoseo/health") return new Response(JSON.stringify({ ok: true, mode: "16-shard-kv", cacheTtlSec: 60 }), { headers: { "Content-Type": "application/json" } });
+      if (url.pathname === "/__autoseo/health") return new Response(JSON.stringify({ ok: true, mode: "16-shard-kv-adsense", cacheTtlSec: 60 }), { headers: { "Content-Type": "application/json" } });
       if (url.pathname === "/__autoseo/shards" && request.method === "GET") {
         const shard = url.searchParams.get("shard") || "0";
         const patches = (await env.AUTOSEO_KV.get(`site:${siteId}:shard:${shard}`, "json")) || {};
@@ -52,15 +51,26 @@ export default {
         SHARD_CACHE.delete(kvKey);
         return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url.pathname === "/__autoseo/config" && request.method === "PUT") {
+        const body = JSON.parse(rawBody || "{}");
+        const cfgKey = `site:${siteId}:config`;
+        await env.AUTOSEO_KV.put(cfgKey, JSON.stringify({ adsTxt: body.adsTxt || "", adsenseClientId: body.adsenseClientId || "" }));
+        SHARD_CACHE.delete(cfgKey);
+        return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
+      }
+    }
+    const siteCfg = await getCachedJson(env, `site:${siteId}:config`);
+    if (url.pathname === "/ads.txt" && siteCfg.adsTxt) {
+      return new Response(siteCfg.adsTxt, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
     }
     const originRes = await fetch(request);
     const ct = originRes.headers.get("content-type") || "";
     if (!ct.includes("text/html")) return originRes;
     const normPath = normalizePathname(url.pathname);
     const shardId = await computeShardId(normPath);
-    const shardMap = await getShardMap(env, siteId, shardId);
-    const patch = shardMap[normPath];
-    if (!patch) return originRes;
+    const shardMap = await getCachedJson(env, `site:${siteId}:shard:${shardId}`);
+    const patch = shardMap[normPath] || {};
+    if (!shardMap[normPath] && !siteCfg.adsenseClientId) return originRes;
     let foundTitle = false; let foundDesc = false; let foundCanon = false;
     const rewriter = new HTMLRewriter()
       .on("title", { element(el) { if (patch.title) { foundTitle = true; el.setInnerContent(patch.title); } } })
@@ -72,6 +82,7 @@ export default {
         if (patch.metaDescription && !foundDesc) extra += `<meta name="description" content="${escAttr(patch.metaDescription)}">`;
         if (patch.canonicalUrl && !foundCanon) extra += `<link rel="canonical" href="${escAttr(patch.canonicalUrl)}">`;
         if (patch.jsonLd) extra += `<script type="application/ld+json" data-autoseo="1">${JSON.stringify(patch.jsonLd)}</script>`;
+        if (siteCfg.adsenseClientId) extra += `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${escAttr(siteCfg.adsenseClientId)}" crossorigin="anonymous"></script>`;
         if (extra) end.before(extra, { html: true });
       }); } });
     return rewriter.transform(originRes);
