@@ -1,34 +1,33 @@
 import crypto from "node:crypto";
 import * as cheerio from "cheerio";
 import { assertSafePublicUrl } from "@/lib/security/ssrf-guard";
-import { normalizePathname } from "@/lib/connectors/types";
+import { normalizePathname, normalizeProjectBaseUrl } from "@/lib/connectors/types";
 export type PageIntent = "money_page" | "bridge_page" | "support_pillar" | "utility";
 export interface InternalEdge { fromUrl: string; toUrl: string; anchorText: string; isContextual: boolean; }
 export interface CrawledPageResult {
-  url: string;
-  normalizedPath: string;
-  httpStatus: number;
-  title: string;
-  metaDescription: string;
-  canonicalUrl: string;
-  h1: string;
-  wordCount: number;
-  contentHash: string;
-  pageIntent: PageIntent;
-  issues: string[];
+  url: string; normalizedPath: string; httpStatus: number; title: string; metaDescription: string; canonicalUrl: string; h1: string;
+  wordCount: number; contentHash: string; pageIntent: PageIntent; issues: string[];
   serpFingerprint: { wordCount: number; h2Count: number; questionH2Count: number; tableCount: number; hasInteractiveInputs: boolean; jsonLdTypes: string[] };
-  outboundInternal: InternalEdge[];
-  needsJsRender: boolean;
+  outboundInternal: InternalEdge[]; needsJsRender: boolean; bodySnippet: string;
 }
-export interface RobotsAudit { found: boolean; sitemaps: string[]; blockedAiSearchBots: string[]; blockedGooglebot: boolean; }
-export async function auditRobotsAndDiscover(rootUrl: string, maxPages: number): Promise<{ robots: RobotsAudit; seedUrls: string[] }> {
-  const safe = await assertSafePublicUrl(rootUrl);
+export interface RobotsAudit { found: boolean; sitemaps: string[]; blockedAiSearchBots: string[]; blockedGooglebot: boolean; blockedAdsenseBot: boolean; hasAdsTxt: boolean; }
+export async function auditRobotsAndDiscover(baseUrlInput: string, maxPages: number): Promise<{ baseUrl: string; origin: string; basePath: string; robots: RobotsAudit; seedUrls: string[] }> {
+  const safe = await assertSafePublicUrl(baseUrlInput);
+  const baseUrl = normalizeProjectBaseUrl(safe.href);
   const origin = safe.origin;
-  const robots: RobotsAudit = { found: false, sitemaps: [], blockedAiSearchBots: [], blockedGooglebot: false };
-  const discovered = new Set<string>([`${origin}/`]);
+  const basePath = safe.pathname === "/" ? "" : safe.pathname.replace(/\/+$/, "");
+  const robots: RobotsAudit = { found: false, sitemaps: [], blockedAiSearchBots: [], blockedGooglebot: false, blockedAdsenseBot: false, hasAdsTxt: false };
+  const discovered = new Set<string>([baseUrl]);
   try {
-    const rRes = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(5000) });
-    if (rRes.ok) {
+    const [rRes, adsRes] = await Promise.all([
+      fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(4500) }).catch(() => null),
+      fetch(`${origin}/ads.txt`, { signal: AbortSignal.timeout(3500) }).catch(() => null),
+    ]);
+    if (adsRes && adsRes.ok) {
+      const adsTxt = await adsRes.text();
+      if (adsTxt.toLowerCase().includes("google.com")) robots.hasAdsTxt = true;
+    }
+    if (rRes && rRes.ok) {
       robots.found = true;
       const txt = await rRes.text();
       let currentAgent = "";
@@ -40,6 +39,7 @@ export async function auditRobotsAndDiscover(rootUrl: string, maxPages: number):
         else if (lower.startsWith("user-agent:")) { currentAgent = line.slice(11).trim().toLowerCase(); }
         else if (lower === "disallow: /") {
           if (currentAgent === "googlebot") robots.blockedGooglebot = true;
+          if (currentAgent === "mediapartners-google") robots.blockedAdsenseBot = true;
           if (["oai-searchbot", "perplexitybot", "claudebot"].includes(currentAgent)) robots.blockedAiSearchBots.push(currentAgent);
         }
       }
@@ -50,27 +50,30 @@ export async function auditRobotsAndDiscover(rootUrl: string, maxPages: number):
     if (discovered.size >= maxPages) break;
     try {
       await assertSafePublicUrl(smUrl);
-      const smRes = await fetch(smUrl, { signal: AbortSignal.timeout(5000) });
+      const smRes = await fetch(smUrl, { signal: AbortSignal.timeout(4500) });
       if (!smRes.ok) continue;
       const xml = await smRes.text();
       const $ = cheerio.load(xml, { xmlMode: true });
       $("url > loc").each((_, el) => {
         if (discovered.size >= maxPages) return;
-        const loc = $(el).text().trim();
-        if (loc.startsWith(origin)) discovered.add(loc.split("#")[0]);
+        const loc = $(el).text().trim().split("#")[0];
+        if (!loc.startsWith(origin)) return;
+        const np = normalizePathname(loc);
+        if (basePath && np !== basePath && !np.startsWith(`${basePath}/`)) return;
+        discovered.add(`${origin}${np}`);
       });
     } catch {}
   }
-  return { robots, seedUrls: Array.from(discovered).slice(0, maxPages) };
+  return { baseUrl, origin, basePath, robots, seedUrls: Array.from(discovered).slice(0, maxPages) };
 }
 function classifyIntent(path: string, title: string, hasInputs: boolean): PageIntent {
   const p = path.toLowerCase(); const t = title.toLowerCase();
-  if (/^\/(privacy|terms|cookie|legal|login|signup|cart|account|404|tag|author)/.test(p)) return "utility";
+  if (/\/(privacy|terms|cookie|legal|login|signup|cart|account|404|tag|author)/.test(p)) return "utility";
   if (/\/(pricing|services|product|products|shop|buy|book|demo|contact|calculator|generator|tool|estimator|builder)/.test(p) || hasInputs || /\b(pricing|buy|hire|book|calculator|generator)\b/.test(t)) return "money_page";
   if (/\b(best|top|vs|versus|compare|comparison|alternative|alternatives|review)\b/.test(p + " " + t)) return "bridge_page";
   return "support_pillar";
 }
-export async function crawlSinglePage(targetUrl: string, origin: string): Promise<CrawledPageResult> {
+export async function crawlSinglePage(targetUrl: string, origin: string, basePath = ""): Promise<CrawledPageResult> {
   const safe = await assertSafePublicUrl(targetUrl);
   const res = await fetch(safe.href, { headers: { "User-Agent": "AutoSEOBot/1.0 (+https://auto-seo-manager.vercel.app)" }, signal: AbortSignal.timeout(6500) });
   const html = await res.text();
@@ -85,6 +88,7 @@ export async function crawlSinglePage(targetUrl: string, origin: string): Promis
     try {
       const parsed = JSON.parse($(el).text());
       if (parsed?.["@type"]) jsonLdTypes.push(String(parsed["@type"]));
+      if (Array.isArray(parsed?.["@graph"])) { for (const g of parsed["@graph"]) { if (g?.["@type"]) jsonLdTypes.push(String(g["@type"])); } }
     } catch {}
   });
   let ssrWords = "";
@@ -95,6 +99,8 @@ export async function crawlSinglePage(targetUrl: string, origin: string): Promis
   $("h2").each((_, el) => { if (/\?|^(how|what|why|when|where|which|can|does)\b/i.test($(el).text().trim())) questionH2Count++; });
   const tableCount = $("table").length;
   const hasInteractiveInputs = $("input, select, textarea").length > 0;
+  const normSelf = normalizePathname(safe.pathname);
+  const selfUrl = normSelf === "/" ? `${origin}/` : `${origin}${normSelf}`;
   const outboundInternal: InternalEdge[] = [];
   const seenOut = new Set<string>();
   $("a[href]").each((_, el) => {
@@ -103,17 +109,18 @@ export async function crawlSinglePage(targetUrl: string, origin: string): Promis
     try {
       const abs = new URL(href, safe.href);
       if (abs.origin !== origin) return;
-      const norm = `${origin}${normalizePathname(abs.pathname)}`;
-      if (seenOut.has(norm)) return;
-      seenOut.add(norm);
+      const np = normalizePathname(abs.pathname);
+      if (basePath && np !== basePath && !np.startsWith(`${basePath}/`)) return;
+      const targetNorm = np === "/" ? `${origin}/` : `${origin}${np}`;
+      if (seenOut.has(targetNorm)) return;
+      seenOut.add(targetNorm);
       const inNavOrFooter = $(el).closest("nav, header, footer").length > 0;
-      outboundInternal.push({ fromUrl: `${origin}${normalizePathname(safe.pathname)}`, toUrl: norm, anchorText: $(el).text().trim().slice(0, 80), isContextual: !inNavOrFooter });
+      outboundInternal.push({ fromUrl: selfUrl, toUrl: targetNorm, anchorText: $(el).text().trim().slice(0, 80), isContextual: !inNavOrFooter });
     } catch {}
   });
   $("script, style, noscript, svg").remove();
   const bodyText = $("body").text().replace(/\s+/g, " ").trim();
   const wordCount = bodyText ? bodyText.split(" ").length : 0;
-  const normPath = normalizePathname(safe.pathname);
   const contentHash = crypto.createHash("sha256").update(`${title}|${metaDescription}|${h1}|${bodyText.slice(0, 8000)}`).digest("hex");
   const issues: string[] = [];
   if (res.status >= 400) issues.push(`http_${res.status}`);
@@ -122,24 +129,9 @@ export async function crawlSinglePage(targetUrl: string, origin: string): Promis
   if (!metaDescription) issues.push("missing_meta_description");
   if (!h1) issues.push("missing_h1");
   if (robotsMeta.includes("noindex")) issues.push("noindex_detected");
-  if (canonicalUrl && !canonicalUrl.includes(normPath) && normPath !== "/") issues.push("canonical_mismatch");
+  if (canonicalUrl && !canonicalUrl.includes(normSelf) && normSelf !== "/") issues.push("canonical_mismatch");
   const missingAltCount = $("img:not([alt]), img[alt=\"\"]").length;
   if (missingAltCount > 0) issues.push(`missing_image_alt_${missingAltCount}`);
   if (wordCount < 150 && !ssrWords) issues.push("thin_or_csr_shell");
-  return {
-    url: `${origin}${normPath}`,
-    normalizedPath: normPath,
-    httpStatus: res.status,
-    title,
-    metaDescription,
-    canonicalUrl,
-    h1,
-    wordCount,
-    contentHash,
-    pageIntent: classifyIntent(normPath, title, hasInteractiveInputs),
-    issues,
-    serpFingerprint: { wordCount, h2Count, questionH2Count, tableCount, hasInteractiveInputs, jsonLdTypes },
-    outboundInternal,
-    needsJsRender: wordCount < 120 && !ssrWords,
-  };
+  return { url: selfUrl, normalizedPath: normSelf, httpStatus: res.status, title, metaDescription, canonicalUrl, h1, wordCount, contentHash, pageIntent: classifyIntent(normSelf, title, hasInteractiveInputs), issues, serpFingerprint: { wordCount, h2Count, questionH2Count, tableCount, hasInteractiveInputs, jsonLdTypes }, outboundInternal, needsJsRender: wordCount < 120 && !ssrWords, bodySnippet: bodyText.slice(0, 800) };
 }

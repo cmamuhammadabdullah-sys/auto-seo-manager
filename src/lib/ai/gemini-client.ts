@@ -3,10 +3,11 @@ import { GoogleGenAI } from "@google/genai";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 export type AiTier = "fast" | "reasoning" | "executive";
 const GROQ_MODELS: Record<AiTier, string[]> = {
-  fast: ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"],
-  reasoning: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"],
-  executive: ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"],
+  fast: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
+  reasoning: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+  executive: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
 };
+const OPENROUTER_MODELS = ["openai/gpt-oss-20b:free", "google/gemma-3-27b-it:free"];
 const GEMINI_MODELS: Record<AiTier, string[]> = {
   fast: ["gemini-4-hydrogen", "gemini-3.8-flash"],
   reasoning: ["gemini-4-neon", "gemini-4-hydrogen"],
@@ -26,6 +27,8 @@ async function logUsage(runId: string | undefined, stepKey: string, modelId: str
 }
 export async function generateRawText(params: { runId?: string; stepKey: string; tier: AiTier; system: string; prompt: string; apiKeyOverride?: string }): Promise<{ text: string; modelUsed: string }> {
   const groqKey = process.env.GROQ_API_KEY;
+  const orKey = process.env.OPENROUTER_API_KEY;
+  const safePrompt = params.prompt.slice(0, 14000);
   const errs: string[] = [];
   if (groqKey && !params.apiKeyOverride) {
     for (const model of GROQ_MODELS[params.tier]) {
@@ -33,19 +36,31 @@ export async function generateRawText(params: { runId?: string; stepKey: string;
         const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${groqKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: "system", content: params.system }, { role: "user", content: params.prompt }],
-            temperature: 0.25,
-          }),
+          body: JSON.stringify({ model, messages: [{ role: "system", content: params.system }, { role: "user", content: safePrompt }], temperature: 0.25 }),
           signal: AbortSignal.timeout(35000),
         });
-        if (!res.ok) throw new Error(`Groq ${model} HTTP ${res.status}: ${await res.text()}`);
+        if (!res.ok) throw new Error(`Groq ${model} HTTP ${res.status}`);
         const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
         const text = extractBlock(json.choices?.[0]?.message?.content || "");
-        if (!text) throw new Error(`Groq ${model} empty response`);
+        if (!text) throw new Error(`Groq ${model} empty`);
         await logUsage(params.runId, params.stepKey, `groq:${model}`, json.usage?.prompt_tokens ?? 0, json.usage?.completion_tokens ?? 0);
         return { text, modelUsed: model };
+      } catch (err) { errs.push(err instanceof Error ? err.message : String(err)); await new Promise((r) => setTimeout(r, 700)); }
+    }
+  }
+  if (orKey) {
+    for (const model of OPENROUTER_MODELS) {
+      try {
+        const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${orKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ model, messages: [{ role: "system", content: params.system }, { role: "user", content: safePrompt }], temperature: 0.25 }),
+          signal: AbortSignal.timeout(35000),
+        });
+        if (!res.ok) throw new Error(`OpenRouter ${model} HTTP ${res.status}`);
+        const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const text = extractBlock(json.choices?.[0]?.message?.content || "");
+        if (text) return { text, modelUsed: model };
       } catch (err) { errs.push(err instanceof Error ? err.message : String(err)); }
     }
   }
@@ -53,7 +68,9 @@ export async function generateRawText(params: { runId?: string; stepKey: string;
 }
 export async function generateStructuredJson<T>(params: { runId?: string; stepKey: string; tier: AiTier; prompt: string; apiKeyOverride?: string }): Promise<{ data: T; modelUsed: string }> {
   const groqKey = process.env.GROQ_API_KEY;
+  const orKey = process.env.OPENROUTER_API_KEY;
   const geminiKey = params.apiKeyOverride || process.env.GEMINI_API_KEY;
+  const safePrompt = params.prompt.slice(0, 14000);
   const errs: string[] = [];
   if (groqKey && !params.apiKeyOverride) {
     for (const model of GROQ_MODELS[params.tier]) {
@@ -61,27 +78,38 @@ export async function generateStructuredJson<T>(params: { runId?: string; stepKe
         const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${groqKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: "system", content: "You are an expert technical SEO engine. Always respond with valid JSON only." }, { role: "user", content: params.prompt }],
-            response_format: { type: "json_object" },
-            temperature: 0.25,
-          }),
-          signal: AbortSignal.timeout(25000),
+          body: JSON.stringify({ model, messages: [{ role: "system", content: "You are an expert technical SEO engine. Always respond with valid JSON only." }, { role: "user", content: safePrompt }], response_format: { type: "json_object" }, temperature: 0.25 }),
+          signal: AbortSignal.timeout(28000),
         });
-        if (!res.ok) throw new Error(`Groq ${model} HTTP ${res.status}: ${await res.text()}`);
+        if (!res.ok) throw new Error(`Groq ${model} HTTP ${res.status}`);
         const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
         const parsed = JSON.parse(extractBlock(json.choices?.[0]?.message?.content || "{}")) as T;
         await logUsage(params.runId, params.stepKey, `groq:${model}`, json.usage?.prompt_tokens ?? 0, json.usage?.completion_tokens ?? 0);
         return { data: parsed, modelUsed: model };
-      } catch (err) { errs.push(err instanceof Error ? err.message : String(err)); await new Promise((r) => setTimeout(r, 500)); }
+      } catch (err) { errs.push(err instanceof Error ? err.message : String(err)); await new Promise((r) => setTimeout(r, 700)); }
+    }
+  }
+  if (orKey) {
+    for (const model of OPENROUTER_MODELS) {
+      try {
+        const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${orKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ model, messages: [{ role: "system", content: "Respond with strict valid JSON only." }, { role: "user", content: safePrompt }], temperature: 0.2 }),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!res.ok) throw new Error(`OR ${model} HTTP ${res.status}`);
+        const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const parsed = JSON.parse(extractBlock(json.choices?.[0]?.message?.content || "{}")) as T;
+        return { data: parsed, modelUsed: model };
+      } catch (err) { errs.push(err instanceof Error ? err.message : String(err)); }
     }
   }
   if (geminiKey && params.apiKeyOverride) {
     const ai = new GoogleGenAI({ apiKey: geminiKey });
     for (const model of GEMINI_MODELS[params.tier]) {
       try {
-        const res = await ai.models.generateContent({ model, contents: params.prompt, config: { responseMimeType: "application/json", temperature: 0.25 } });
+        const res = await ai.models.generateContent({ model, contents: safePrompt, config: { responseMimeType: "application/json", temperature: 0.25 } });
         const parsed = JSON.parse(extractBlock(res.text || "{}")) as T;
         await logUsage(params.runId, params.stepKey, model, res.usageMetadata?.promptTokenCount ?? 0, res.usageMetadata?.candidatesTokenCount ?? 0);
         return { data: parsed, modelUsed: model };

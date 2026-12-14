@@ -22,6 +22,11 @@ export function normalizePathname(input: string): string {
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
   return path;
 }
+export function normalizeProjectBaseUrl(raw: string): string {
+  const u = new URL(raw.trim());
+  const cleanPath = u.pathname === "/" ? "" : u.pathname.replace(/\/+$/, "");
+  return `${u.origin}${cleanPath}`;
+}
 export function computeShardId(normalizedPath: string): string {
   const hash = crypto.createHash("sha256").update(normalizedPath, "utf8").digest("hex");
   return hash[0];

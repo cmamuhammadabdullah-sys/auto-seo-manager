@@ -1,24 +1,10 @@
-import { CrawledPageResult, InternalEdge } from "./crawler";
-export interface GraphNodeMetrics {
-  url: string;
-  clickDepth: number;
-  inboundCount: number;
-  outboundCount: number;
-  linkRank: number;
-  isOrphan: boolean;
-  isStarvedMoneyPage: boolean;
-}
+import { InternalEdge } from "./crawler";
+export interface GraphInputNode { url: string; pageIntent: string; outboundInternal: InternalEdge[]; }
+export interface GraphNodeMetrics { url: string; clickDepth: number; inboundCount: number; outboundCount: number; linkRank: number; isOrphan: boolean; isStarvedMoneyPage: boolean; }
 export interface AnchorCollision { anchorText: string; targetUrls: string[]; }
 export interface ReverseSiloOpportunity { fromUrl: string; toUrl: string; reason: string; }
-export interface LinkGraphAnalysis {
-  nodes: Record<string, GraphNodeMetrics>;
-  orphanCount: number;
-  deepPageCount: number;
-  starvedMoneyCount: number;
-  anchorCollisions: AnchorCollision[];
-  reverseSiloOpportunities: ReverseSiloOpportunity[];
-}
-export function analyzeInternalLinkGraph(pages: CrawledPageResult[], rootOrigin: string): LinkGraphAnalysis {
+export interface LinkGraphAnalysis { nodes: Record<string, GraphNodeMetrics>; orphanCount: number; deepPageCount: number; starvedMoneyCount: number; anchorCollisions: AnchorCollision[]; reverseSiloOpportunities: ReverseSiloOpportunity[]; }
+export function analyzeInternalLinkGraph(pages: GraphInputNode[], rootBaseUrl: string): LinkGraphAnalysis {
   const urls = pages.map((p) => p.url);
   const urlSet = new Set(urls);
   const adj = new Map<string, string[]>();
@@ -30,7 +16,7 @@ export function analyzeInternalLinkGraph(pages: CrawledPageResult[], rootOrigin:
     adj.set(p.url, validOut.map((e) => e.toUrl));
     for (const e of validOut) {
       inbound.get(e.toUrl)?.push(e);
-      const cleanAnchor = e.anchorText.trim().toLowerCase();
+      const cleanAnchor = (e.anchorText || "").trim().toLowerCase();
       if (cleanAnchor.length >= 4 && !/^(read more|learn more|click here|home|view|here)$/.test(cleanAnchor)) {
         const set = anchorTargets.get(cleanAnchor) ?? new Set<string>();
         set.add(e.toUrl);
@@ -38,7 +24,8 @@ export function analyzeInternalLinkGraph(pages: CrawledPageResult[], rootOrigin:
       }
     }
   }
-  const rootUrl = urls.find((u) => u === `${rootOrigin}/` || u === rootOrigin) || urls[0];
+  const cleanRoot = rootBaseUrl.replace(/\/+$/, "");
+  const rootUrl = urls.find((u) => u.replace(/\/+$/, "") === cleanRoot) || urls[0];
   const depth = new Map<string, number>();
   if (rootUrl) {
     depth.set(rootUrl, 0);
@@ -58,9 +45,7 @@ export function analyzeInternalLinkGraph(pages: CrawledPageResult[], rootOrigin:
   for (let iter = 0; iter < 20; iter++) {
     const nextRanks = new Map<string, number>();
     let danglingSum = 0;
-    for (const u of urls) {
-      if ((adj.get(u)?.length ?? 0) === 0) danglingSum += ranks.get(u) ?? 0;
-    }
+    for (const u of urls) { if ((adj.get(u)?.length ?? 0) === 0) danglingSum += ranks.get(u) ?? 0; }
     for (const u of urls) {
       let sum = 0;
       for (const edge of inbound.get(u) ?? []) {
@@ -87,9 +72,7 @@ export function analyzeInternalLinkGraph(pages: CrawledPageResult[], rootOrigin:
     nodes[p.url] = { url: p.url, clickDepth: d, inboundCount: inCount, outboundCount: outCount, linkRank: lr, isOrphan, isStarvedMoneyPage: isStarved };
   }
   const anchorCollisions: AnchorCollision[] = [];
-  for (const [anchorText, targets] of anchorTargets.entries()) {
-    if (targets.size > 1) anchorCollisions.push({ anchorText, targetUrls: Array.from(targets) });
-  }
+  for (const [anchorText, targets] of anchorTargets.entries()) { if (targets.size > 1) anchorCollisions.push({ anchorText, targetUrls: Array.from(targets) }); }
   const reverseSiloOpportunities: ReverseSiloOpportunity[] = [];
   const pillars = pages.filter((p) => p.pageIntent === "support_pillar").sort((a, b) => (nodes[b.url]?.linkRank ?? 0) - (nodes[a.url]?.linkRank ?? 0));
   const moneyTargets = pages.filter((p) => p.pageIntent === "money_page" || p.pageIntent === "bridge_page");
