@@ -13,7 +13,7 @@ export function NicheHunterClient({ initialBlueprints }: { initialBlueprints: Bl
   const [hunting, setHunting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [launchedMap, setLaunchedMap] = useState<Record<string, { repoUrl: string; vercelImportUrl: string }>>({});
+  const [launchedMap, setLaunchedMap] = useState<Record<string, { owner: string; repo: string; repoUrl: string; vercelImportUrl: string }>>({});
   const [msg, setMsg] = useState<string | null>(null);
   async function safeJson(res: Response) { const t = await res.text(); try { return t ? JSON.parse(t) : {}; } catch { return { error: `HTTP ${res.status}` }; } }
   async function huntNow(e: React.FormEvent) {
@@ -35,7 +35,7 @@ export function NicheHunterClient({ initialBlueprints }: { initialBlueprints: Bl
       setItems(items.map((x) => (x.id === id ? { ...x, homepage_html: j.html } : x)));
       if (j.launched) {
         setLaunchedMap({ ...launchedMap, [id]: j.launched });
-        setMsg(`Repo created with 9 multi-page AdSense-ready files! Tap Deploy Live below.`);
+        setMsg("Repo created with 9 multi-page AdSense-ready files! Tap Deploy Live below, then Connect to AutoSEO.");
       } else { setMsg("High-Design Flagship Homepage built cleanly!"); }
     } catch (e) { setMsg(e instanceof Error ? e.message : "Error"); } finally { setBusyId(null); }
   }
@@ -57,7 +57,8 @@ export function NicheHunterClient({ initialBlueprints }: { initialBlueprints: Bl
           {items.map((bp) => {
             const spec = bp.flagship_homepage_spec || {};
             const launched = launchedMap[bp.id];
-            const connectHref = `/connect?niche=${encodeURIComponent(bp.niche_name)}&brand=${encodeURIComponent(bp.niche_name.split(" ")[0] || "Hub")}&hub=1`;
+            const repoParam = launched ? `&repo=${encodeURIComponent(`${launched.owner}/${launched.repo}`)}&url=${encodeURIComponent(`https://${launched.repo}.vercel.app`)}` : "";
+            const connectHref = `/connect?niche=${encodeURIComponent(bp.niche_name)}&brand=${encodeURIComponent(bp.niche_name.split(" ")[0] || "Hub")}&hub=1${repoParam}`;
             return (
               <section key={bp.id} className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-bold text-emerald-300">{bp.niche_name}</h2><span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-xs font-bold text-emerald-300">Score {bp.opportunity_score}/100 • {bp.estimated_rpm}</span></div>
@@ -74,7 +75,7 @@ export function NicheHunterClient({ initialBlueprints }: { initialBlueprints: Bl
                   {bp.homepage_html && <button type="button" onClick={() => copyHtml(bp.id, bp.homepage_html!)} className="rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-3 py-2 text-xs text-emerald-300">{copiedId === bp.id ? "Copied HTML!" : "Copy HTML"}</button>}
                   <Link href={connectHref} className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300">Connect to AutoSEO</Link>
                 </div>
-                {launched && (<div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs space-y-1.5"><div className="text-emerald-300 font-semibold">Repo Created: {launched.repoUrl}</div><a href={launched.vercelImportUrl} target="_blank" className="inline-block rounded-lg bg-white text-slate-950 font-bold px-3 py-1.5 text-xs">1-Tap Deploy Free on Vercel (.vercel.app)</a></div>)}
+                {launched && (<div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs space-y-1.5"><div className="text-emerald-300 font-semibold">Repo Created: {launched.repoUrl}</div><div className="flex flex-wrap gap-2"><a href={launched.vercelImportUrl} target="_blank" className="inline-block rounded-lg bg-white text-slate-950 font-bold px-3 py-1.5 text-xs">1-Tap Deploy Free on Vercel</a><Link href={connectHref} className="inline-block rounded-lg bg-emerald-500 text-slate-950 font-bold px-3 py-1.5 text-xs">Auto-Connect Repo to AutoSEO</Link></div></div>)}
               </section>
             );
           })}
