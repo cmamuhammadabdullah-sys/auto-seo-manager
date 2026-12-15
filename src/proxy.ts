@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { getSystemSettings } from "@/lib/system-settings";
 export async function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  if (path === "/manifest.webmanifest" || path === "/sw.js" || path === "/autoseo-worker.js") return NextResponse.next({ request });
   let supabaseResponse = NextResponse.next({ request });
   const cleanUrl = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).origin;
   const supabase = createServerClient(cleanUrl, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
@@ -15,7 +17,6 @@ export async function proxy(request: NextRequest) {
     },
   });
   const { data: { user } } = await supabase.auth.getUser();
-  const path = request.nextUrl.pathname;
   const isPublicReport = path.startsWith("/report/");
   const isPublicApi = path === "/api/health" || path === "/api/auth/bootstrap-owner" || path === "/api/inngest" || path.startsWith("/api/public/");
   const isAuthPage = path === "/login" || path === "/signup";
@@ -33,4 +34,4 @@ export async function proxy(request: NextRequest) {
   }
   return supabaseResponse;
 }
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"] };
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|manifest\\.webmanifest|sw\\.js|autoseo-worker\\.js|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"] };
