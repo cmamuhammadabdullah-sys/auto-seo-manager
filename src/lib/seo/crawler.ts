@@ -11,6 +11,27 @@ export interface CrawledPageResult {
   outboundInternal: InternalEdge[]; needsJsRender: boolean; bodySnippet: string;
 }
 export interface RobotsAudit { found: boolean; sitemaps: string[]; blockedAiSearchBots: string[]; blockedGooglebot: boolean; blockedAdsenseBot: boolean; hasAdsTxt: boolean; }
+async function parseSitemapXml(smUrl: string, origin: string, basePath: string, discovered: Set<string>, maxPages: number, depth = 0) {
+  if (depth > 1 || discovered.size >= maxPages) return;
+  try {
+    await assertSafePublicUrl(smUrl);
+    const smRes = await fetch(smUrl, { signal: AbortSignal.timeout(4500) });
+    if (!smRes.ok) return;
+    const xml = await smRes.text();
+    const $ = cheerio.load(xml, { xmlMode: true });
+    const subSitemaps: string[] = [];
+    $("sitemap > loc").each((_, el) => { const loc = $(el).text().trim(); if (loc && subSitemaps.length < 4) subSitemaps.push(loc); });
+    for (const sub of subSitemaps) { await parseSitemapXml(sub, origin, basePath, discovered, maxPages, depth + 1); }
+    $("url > loc").each((_, el) => {
+      if (discovered.size >= maxPages) return;
+      const loc = $(el).text().trim().split("#")[0];
+      if (!loc.startsWith(origin)) return;
+      const np = normalizePathname(loc);
+      if (basePath && np !== basePath && !np.startsWith(`${basePath}/`)) return;
+      discovered.add(np === "/" ? `${origin}/` : `${origin}${np}`);
+    });
+  } catch {}
+}
 export async function auditRobotsAndDiscover(baseUrlInput: string, maxPages: number): Promise<{ baseUrl: string; origin: string; basePath: string; robots: RobotsAudit; seedUrls: string[] }> {
   const safe = await assertSafePublicUrl(baseUrlInput);
   const baseUrl = normalizeProjectBaseUrl(safe.href);
@@ -23,10 +44,7 @@ export async function auditRobotsAndDiscover(baseUrlInput: string, maxPages: num
       fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(4500) }).catch(() => null),
       fetch(`${origin}/ads.txt`, { signal: AbortSignal.timeout(3500) }).catch(() => null),
     ]);
-    if (adsRes && adsRes.ok) {
-      const adsTxt = await adsRes.text();
-      if (adsTxt.toLowerCase().includes("google.com")) robots.hasAdsTxt = true;
-    }
+    if (adsRes && adsRes.ok) { const adsTxt = await adsRes.text(); if (adsTxt.toLowerCase().includes("google.com")) robots.hasAdsTxt = true; }
     if (rRes && rRes.ok) {
       robots.found = true;
       const txt = await rRes.text();
@@ -45,25 +63,8 @@ export async function auditRobotsAndDiscover(baseUrlInput: string, maxPages: num
       }
     }
   } catch {}
-  const smCandidates = robots.sitemaps.length ? robots.sitemaps.slice(0, 2) : [`${origin}/sitemap.xml`];
-  for (const smUrl of smCandidates) {
-    if (discovered.size >= maxPages) break;
-    try {
-      await assertSafePublicUrl(smUrl);
-      const smRes = await fetch(smUrl, { signal: AbortSignal.timeout(4500) });
-      if (!smRes.ok) continue;
-      const xml = await smRes.text();
-      const $ = cheerio.load(xml, { xmlMode: true });
-      $("url > loc").each((_, el) => {
-        if (discovered.size >= maxPages) return;
-        const loc = $(el).text().trim().split("#")[0];
-        if (!loc.startsWith(origin)) return;
-        const np = normalizePathname(loc);
-        if (basePath && np !== basePath && !np.startsWith(`${basePath}/`)) return;
-        discovered.add(`${origin}${np}`);
-      });
-    } catch {}
-  }
+  const smCandidates = robots.sitemaps.length ? robots.sitemaps.slice(0, 2) : [`${origin}/sitemap.xml`, `${origin}/sitemap_index.xml`];
+  for (const smUrl of smCandidates) { await parseSitemapXml(smUrl, origin, basePath, discovered, maxPages, 0); }
   return { baseUrl, origin, basePath, robots, seedUrls: Array.from(discovered).slice(0, maxPages) };
 }
 function classifyIntent(path: string, title: string, hasInputs: boolean): PageIntent {

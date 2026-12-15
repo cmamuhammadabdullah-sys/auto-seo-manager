@@ -1,7 +1,7 @@
 import { NextResponse, connection } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/ssr";
 import { getSystemSettings } from "@/lib/system-settings";
-import { buildFlagshipHomepageHtml, runDeepNicheResearch } from "@/lib/seo/niche-hunter";
+import { buildAndLaunchStandaloneSite, runDeepNicheResearch } from "@/lib/seo/niche-hunter";
 export const maxDuration = 60;
 export async function POST(req: Request) {
   await connection();
@@ -11,8 +11,8 @@ export async function POST(req: Request) {
   if (!user || settings.owner_user_id !== user.id) return NextResponse.json({ error: "Owner only" }, { status: 403 });
   const body = await req.json().catch(() => ({}));
   try {
-    if (body.action === "build_homepage" && typeof body.blueprintId === "string") {
-      const out = await buildFlagshipHomepageHtml(body.blueprintId);
+    if ((body.action === "build_homepage" || body.action === "launch_site") && typeof body.blueprintId === "string") {
+      const out = await buildAndLaunchStandaloneSite(body.blueprintId, body.action === "launch_site");
       return NextResponse.json({ ok: true, ...out });
     }
     const out = await runDeepNicheResearch(String(body.focusArea || ""));
